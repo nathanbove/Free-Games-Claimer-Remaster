@@ -127,6 +127,32 @@ KEY_OUTCOMES = {
     "region": ("failed:key-region", "failed:key-region"),
 }
 
+# The store a waiting key came from, as the summary and the log name it.
+# The queue works keys handed out by every store, so the name is the
+# row's own store, never a guess. Fanatical stands here like any other:
+# it was the queue's first source, which is how its name once ended up
+# printed on every key the queue activated, Humble's included.
+KEY_SOURCE_NAMES = {
+    "humble": "Humble",
+    "gog": "GOG",
+    "prime": "Prime Gaming",
+    "epic": "Epic",
+    "microsoft": "Microsoft",
+    "ubisoft": "Ubisoft",
+    "fanatical": "Fanatical",
+    "itchio": "Itch.io",
+    "indiegala": "IndieGala",
+    "alienware": "Alienware",
+    "legacygames": "Legacy Games",
+}
+
+
+def key_source_name(store: str | None) -> str:
+    """The display name of the store a waiting Steam key came from."""
+    if store in KEY_SOURCE_NAMES:
+        return KEY_SOURCE_NAMES[store]
+    return (store or "unknown").replace("_", " ").title()
+
 ACTIVATION_STATE_JS = """JSON.stringify((() => {
     const receipt = document.querySelector('#receipt_form');
     return {
@@ -396,7 +422,7 @@ class SteamClaimer(BaseClaimer):
             standings = (await session.execute(
                 select(ClaimedGame.id, ClaimedGame.title, ClaimedGame.status, ClaimedGame.code)
             )).all()
-        waiting = [(r.id, r.title, r.code, r.extra) for r in rows
+        waiting = [(r.id, r.title, r.code, r.extra, r.store) for r in rows
                    if is_waiting_steam_key(r.status, r.code, r.extra)]
         # A key is its string. A waiting key whose identical string
         # another row already settled - activated, or posted as a
@@ -415,7 +441,7 @@ class SteamClaimer(BaseClaimer):
                 seen_codes.add(w[2])
                 still_waiting.append(w)
         waiting = still_waiting
-        for row_id, title, _key, _extra in already_handled:
+        for row_id, title, _key, _extra, _store in already_handled:
             await self._settle_already_handled(row_id, title)
         if not waiting:
             logger.debug("No Steam keys waiting to be activated.")
@@ -445,22 +471,22 @@ class SteamClaimer(BaseClaimer):
             verdicts = None
             if not cfg.dryrun:
                 app_ids = {}
-                for _row_id, title, _key, extra in waiting:
+                for _row_id, title, _key, extra, _store in waiting:
                     app_id = row_app_id(extra)
                     if app_id:
                         app_ids[title] = app_id
-                verdicts = await self._library_verdicts([t for _, t, _, _ in waiting], app_ids)
+                verdicts = await self._library_verdicts([t for _, t, _, _, _ in waiting], app_ids)
                 if verdicts is None:
                     logger.warning("Your Steam library could not be checked, so the waiting "
                                    "key(s) are activated as usual.")
-            for row_id, title, key, _extra in waiting:
+            for row_id, title, key, _extra, store in waiting:
                 if verdicts and verdicts.get(title):
                     if duplicates_enabled():
                         await self._divert_extra_key(row_id, title, key)
                     else:
                         await self._mark_duplicate(row_id, title)
                     continue
-                if not await self._activate_key(row_id, title, key):
+                if not await self._activate_key(row_id, title, key, store):
                     break
         except Exception:
             logger.exception("Fatal error during Steam key activation")
@@ -526,11 +552,12 @@ class SteamClaimer(BaseClaimer):
                 await session.commit()
         self.notify_games.append({"title": title, "url": URL_REGISTER_KEY, "status": "existed"})
 
-    async def _activate_key(self, row_id: int, title: str, key: str) -> bool:
+    async def _activate_key(self, row_id: int, title: str, key: str, store: str | None = None) -> bool:
         """Enter one key on Steam's activation page. False when the rest should wait for the next run."""
         from src.core.database import ClaimedGame
 
-        label = f"{title} (Fanatical key)"
+        source = key_source_name(store)
+        label = f"{title} ({source} key)"
         if cfg.dryrun:
             logger.info("DRYRUN – would activate the Steam key for '%s'.", title)
             self.notify_games.append({"title": label, "url": URL_REGISTER_KEY, "status": "available (dry run)"})
@@ -586,9 +613,9 @@ class SteamClaimer(BaseClaimer):
                 db_status, shown = "notified", "notified"
                 post_spare = True
             else:
-                logger.info("'%s' is already on your Steam account, the key stays unused in your Fanatical library.", title)
+                logger.info("'%s' is already on your Steam account, the key stays unused in your %s library.", title, source)
         else:
-            logger.warning("Steam did not take the key for '%s' (%s), it stays in your Fanatical library.", title, outcome)
+            logger.warning("Steam did not take the key for '%s' (%s), it stays in your %s library.", title, outcome, source)
         async with async_session() as session:
             row = await session.get(ClaimedGame, row_id)
             if row:

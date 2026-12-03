@@ -83,6 +83,13 @@ processing on the other store's side: the game stays unrevealed and
 the run reports failed:grant-pending. Either way the next run, which
 plans from the pages' live state, tries again on its own.
 
+Any other unconfirmed reveal - the press landed, or no button could
+be pressed, and no key could be read back - is reported as
+failed:reveal-timeout. The reveal itself may well have gone through
+(the key can stand revealed on the next run's reading); what ran out
+was this run's chance to confirm it, and the next run settles the
+entry from the page's live state like any other.
+
 Revealing is one-way: a revealed key can no longer be gifted from Humble,
 and a month with a revealed key in it is no longer refundable. That is why
 this store is opt-in (name `humble` in STORES) and why a key that has
@@ -1223,8 +1230,8 @@ class HumbleClaimer(BaseClaimer):
             clicked = False
         if not clicked:
             logger.warning("No Reveal button could be pressed for '%s'.", title)
-            await self._remember(entry["game_id"], title, order_url, "failed:reveal-failed")
-            self.notify_games.append({"title": title, "url": order_url, "status": "failed:reveal-failed"})
+            await self._remember(entry["game_id"], title, order_url, "failed:reveal-timeout")
+            self.notify_games.append({"title": title, "url": order_url, "status": "failed:reveal-timeout"})
             return "failed"
         await self.sleep(4)
         if await self._human_challenge_present():
@@ -1274,10 +1281,10 @@ class HumbleClaimer(BaseClaimer):
             await self._remember(entry["game_id"], title, order_url, "failed:grant-pending")
             self.notify_games.append({"title": title, "url": order_url, "status": "failed:grant-pending"})
             return "failed"
-        logger.warning("Humble did not reveal the key for '%s': %s",
+        logger.warning("The reveal of '%s' timed out, no key could be read back: %s",
                        title, entry_snippet(said) or "(the entry could not be re-read)")
-        await self._remember(entry["game_id"], title, order_url, "failed:reveal-failed")
-        self.notify_games.append({"title": title, "url": order_url, "status": "failed:reveal-failed"})
+        await self._remember(entry["game_id"], title, order_url, "failed:reveal-timeout")
+        self.notify_games.append({"title": title, "url": order_url, "status": "failed:reveal-timeout"})
         return "failed"
 
     async def _reread_entry(self, entry: dict) -> dict | None:
