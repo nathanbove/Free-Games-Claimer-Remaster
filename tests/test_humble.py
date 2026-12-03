@@ -635,6 +635,95 @@ class TestClaimMonth:
         assert calls["settled"] == ["A Game"]
 
 
+class TestRevealOutcomes:
+    """What a reveal attempt reports when the page will not confirm it.
+
+    December 2026: Neva's reveal press landed - the key stood revealed
+    by the next run - but the one re-read showed no key, and both it
+    and DOOM were reported failed:reveal-failed, which reads as though
+    the reveal itself broke. An unconfirmed reveal is now reported as
+    failed:reveal-timeout; the keys-exhausted and grant-pending wait
+    states keep their own names, and the behaviour is otherwise the
+    same: the game stays unrevealed and the next run tries again.
+    """
+
+    ORDER_URL = "https://www.humblebundle.com/home/library/order-uuid"
+
+    def _claimer(self, *, clicked=True, fresh=None):
+        claimer = HumbleClaimer.__new__(HumbleClaimer)
+        claimer.notify_games = []
+        remembered = []
+
+        class _Page:
+            async def get(self, url):
+                pass
+
+            async def evaluate(self, script):
+                return clicked
+
+        claimer.page = _Page()
+
+        async def _eval_json(script, default):
+            return self.ORDER_URL  # the press never leaves the order page
+
+        async def _sleep(seconds):
+            pass
+
+        async def _challenge():
+            return False
+
+        async def _reread(entry):
+            return fresh
+
+        async def _remember(game_id, title, url, status, key=None, platform=None, overwrite=True):
+            remembered.append((game_id, status, key))
+
+        claimer._eval_json = _eval_json
+        claimer.sleep = _sleep
+        claimer._human_challenge_present = _challenge
+        claimer._reread_entry = _reread
+        claimer._remember = _remember
+        entry = {"title": "Neva", "game_id": "order-uuid/neva", "page_url": self.ORDER_URL,
+                 "state": "unrevealed", "code": "", "platform": "steam",
+                 "text": "Neva Steam", "expiry": None}
+        return claimer, entry, remembered
+
+    def _fresh(self, text, state="unrevealed", code=""):
+        return {"title": "Neva", "state": state, "code": code, "platform": "steam",
+                "text": text, "expiry": None}
+
+    def test_an_unconfirmed_reveal_is_a_timeout_not_a_failure(self):
+        claimer, entry, remembered = self._claimer(fresh=self._fresh("Neva Steam"))
+        assert asyncio.run(claimer._reveal(entry, self.ORDER_URL)) == "failed"
+        assert remembered == [("order-uuid/neva", "failed:reveal-timeout", None)]
+        assert claimer.notify_games[0]["status"] == "failed:reveal-timeout"
+
+    def test_a_reveal_with_no_button_to_press_is_a_timeout_too(self):
+        claimer, entry, remembered = self._claimer(clicked=False)
+        assert asyncio.run(claimer._reveal(entry, self.ORDER_URL)) == "failed"
+        assert remembered == [("order-uuid/neva", "failed:reveal-timeout", None)]
+        assert claimer.notify_games[0]["status"] == "failed:reveal-timeout"
+
+    def test_an_empty_key_pool_keeps_its_own_name(self):
+        fresh = self._fresh("Neva Keys are temporarily exhausted for this product")
+        claimer, entry, remembered = self._claimer(fresh=fresh)
+        assert asyncio.run(claimer._reveal(entry, self.ORDER_URL)) == "failed"
+        assert remembered == [("order-uuid/neva", "failed:keys-exhausted", None)]
+
+    def test_a_processing_grant_keeps_its_own_name(self):
+        fresh = self._fresh("Neva Your Battle.net grant is still processing. Please try again in a moment.")
+        claimer, entry, remembered = self._claimer(fresh=fresh)
+        assert asyncio.run(claimer._reveal(entry, self.ORDER_URL)) == "failed"
+        assert remembered == [("order-uuid/neva", "failed:grant-pending", None)]
+
+    def test_a_confirmed_reveal_is_claimed_as_before(self):
+        fresh = self._fresh("Neva AAAAA-BBBBB-CCCCC", state="revealed", code="AAAAA-BBBBB-CCCCC")
+        claimer, entry, remembered = self._claimer(fresh=fresh)
+        assert asyncio.run(claimer._reveal(entry, self.ORDER_URL)) == "settled"
+        assert remembered == [("order-uuid/neva", "claimed", "AAAAA-BBBBB-CCCCC")]
+        assert claimer.notify_games[0]["status"] == "claimed"
+
+
 class TestRevealedKeyAlreadyHandled:
     """A revealed key that already stands under another game id is not queued again.
 

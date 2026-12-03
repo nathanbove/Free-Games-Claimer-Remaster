@@ -9,7 +9,7 @@ import pytest
 
 from src.stores.steam import (DEMO_JS, GAMES_ONLY, KEY_OUTCOMES, REMEMBER_ME_JS, REMEMBER_ME_STATE_JS, STORE_FREE_SEARCH,
                               SteamClaimer, activation_outcome, base_game_button_js, claim_order, free_search_games,
-                              is_waiting_steam_key, owned_app_ids, owned_verdicts, row_app_id,
+                              is_waiting_steam_key, key_source_name, owned_app_ids, owned_verdicts, row_app_id,
                               same_key_already_settled, suggest_candidates, title_is_owned)
 
 SOURCE = (Path(__file__).resolve().parent.parent / "src" / "stores" / "steam.py").read_text(encoding="utf-8")
@@ -560,9 +560,9 @@ class TestWaitingKeyAlreadyHandled:
 
     STEAM_EXTRA = '{"external_store": "steam"}'
 
-    def _row(self, game_id, title, status, code=None):
+    def _row(self, game_id, title, status, code=None, store="humble"):
         from src.core.database import ClaimedGame
-        return ClaimedGame(store="humble", user="tester", game_id=game_id, title=title,
+        return ClaimedGame(store=store, user="tester", game_id=game_id, title=title,
                            status=status, code=code, extra=self.STEAM_EXTRA if code else None)
 
     class _Queue:
@@ -599,7 +599,7 @@ class TestWaitingKeyAlreadyHandled:
         async def _library_verdicts(self, titles, app_ids=None):
             return {title: True for title in self._owned}
 
-        async def _activate_key(self, row_id, title, key):
+        async def _activate_key(self, row_id, title, key, store=None):
             self.activated.append(title)
             return True
 
@@ -760,6 +760,25 @@ class TestWaitingKeyAlreadyHandled:
         assert len(posted) == 1 and "AAAAA-BBBBB-CCCCC" in posted[0]
         assert saved["order-uuid/dysmantle"] == "notified"
         assert saved["old/dysmantle"] == "existed"
+
+    @pytest.mark.parametrize("store,source", [
+        ("humble", "Humble"), ("gog", "GOG"), ("prime", "Prime Gaming"), ("fanatical", "Fanatical"),
+    ])
+    def test_the_summary_names_the_store_a_key_came_from(self, tmp_path, monkeypatch, store, source):
+        # The label once said "(Fanatical key)" for every key the queue
+        # activated, so December 2026's Humble Choice keys were reported
+        # as Fanatical keys. The name is the row's own store now; a key
+        # that truly came from Fanatical still says so.
+        stub, posted, saved = self._redeem(tmp_path, monkeypatch, [
+            self._row("order-uuid/neva", "Neva", "claimed", code="AAAAA-BBBBB-CCCCC", store=store),
+        ], queue_cls=self._RefusingQueue)
+        assert stub.notify_games[0]["title"] == f"Neva ({source} key)"
+
+    def test_key_source_names(self):
+        assert key_source_name("humble") == "Humble"
+        assert key_source_name("fanatical") == "Fanatical"
+        assert key_source_name("prime") == "Prime Gaming"
+        assert key_source_name(None) == "Unknown"
 
     def test_two_different_keys_for_one_title_post_once_each(self, tmp_path, monkeypatch):
         # Notify-once is per string, not per title: two different
